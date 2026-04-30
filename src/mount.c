@@ -16,9 +16,6 @@
 #include "lkl-wrap.h"
 #include "syscall-nr.h"
 
-/* MS_BIND from <linux/mount.h> without pulling the full header. */
-#define KBOX_MS_BIND 0x1000
-
 /* asm-generic O_* values for LKL openat (same on x86_64 and aarch64). */
 #define LKL_O_CREAT 0100
 #define LKL_O_EXCL 0200
@@ -126,9 +123,10 @@ int kbox_apply_recommended_mounts(const struct kbox_sysnrs *s,
 
 /* Bind mounts.
  *
- * The source is a host path; stat it to determine whether the bind-mount
- * target inside LKL should be a directory or a regular file. Anything
- * other than a regular file or directory is rejected up front.
+ * The source is a host path. LKL's MS_BIND resolves the source within the
+ * guest filesystem rather than the host, so we use "hostfs" instead — that
+ * passes the source path to the host kernel directly. Only host directories
+ * are supported; hostfs cannot mount individual files.
  */
 
 /* Verify that the existing inode at target has the expected type. */
@@ -185,22 +183,11 @@ static int create_bind_target(const struct kbox_sysnrs *s,
     }
 
     if (S_ISREG(st.st_mode)) {
-        long cret;
-
-        ret = kbox_lkl_openat(s, AT_FDCWD_LINUX, target,
-                              LKL_O_CREAT | LKL_O_EXCL, 0644);
-        if (ret == -EEXIST)
-            return verify_existing_target(s, target, S_IFREG);
-        if (ret < 0) {
-            fprintf(stderr, "creat(%s): %s\n", target, kbox_err_text(ret));
-            return -1;
-        }
-        cret = kbox_lkl_close(s, ret);
-        if (cret < 0) {
-            fprintf(stderr, "close(%s): %s\n", target, kbox_err_text(cret));
-            return -1;
-        }
-        return 0;
+        fprintf(stderr,
+                "bind mount: source %s is a regular file; only directories "
+                "are supported (hostfs requires a directory source)\n",
+                source);
+        return -1;
     }
 
     fprintf(stderr,
@@ -223,8 +210,8 @@ int kbox_apply_bind_mounts(const struct kbox_sysnrs *s,
         if (create_bind_target(s, specs[i].source, specs[i].target) < 0)
             return -1;
 
-        ret = kbox_lkl_mount(s, specs[i].source, specs[i].target, NULL,
-                             KBOX_MS_BIND, NULL);
+        ret = kbox_lkl_mount(s, specs[i].source, specs[i].target, "hostfs",
+                             0, NULL);
         if (ret < 0) {
             fprintf(stderr, "bind mount %s -> %s: %s\n", specs[i].source,
                     specs[i].target, kbox_err_text(ret));
